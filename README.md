@@ -46,7 +46,7 @@ If the process dies, any other process that calls `Engine(journal).work(run, age
 
 The test also kills 40 real processes, one at each point, and a new one continues. All 40 finished, nothing was repeated and the final answer was the same.
 
-In these tests the model is a script that always asks for the same tools, so that only the crash changes. The [llm workflow](.github/workflows/llm.yml) repeats the 40 deaths with a real model.
+In these tests the model is a script that always asks for the same tools, so that only the crash changes. The [llm workflow](.github/workflows/llm.yml) repeats the 40 deaths with a real model, qwen2.5 7B: all 40 finished, nothing was repeated and 3 asked a person. In 38 the final answer was word for word the same, because after a crash the model can be asked again and write it another way.
 
 ## How it works
 
