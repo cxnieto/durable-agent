@@ -1,0 +1,348 @@
+import json
+import sys
+import threading
+import time
+from pathlib import Path
+
+import pytest
+
+from durable_agent import Agent, Diverged, Engine, Journal, LostLease, StepFailed, ToolError, tool
+from durable_agent.agent import describe
+from durable_agent.cli import main as cli
+
+sys.path.insert(0, str(Path(__file__).parent.parent / "evals"))
+from run_evals import ONCE, World  # noqa: E402
+
+
+class Crash(BaseException):
+    pass
+
+
+@pytest.fixture
+def clock():
+    return [1000.0]
+
+
+@pytest.fixture
+def journal(clock):
+    j = Journal(":memory:", now=lambda: clock[0])
+    yield j
+    j.close()
+
+
+def engine(journal, **options):
+    return Engine(journal, lease=10, pause=0, **options)
+
+
+def crash_at(name, times=1):
+    left = [times]
+
+    def fault(point):
+        if point == name and left[0]:
+            left[0] -= 1
+            raise Crash
+
+    return fault
+
+
+@pytest.mark.parametrize("point", range(1, 41))
+def test_a_crash_at_any_point_repeats_nothing(tmp_path, point):
+    assert World(tmp_path, (point,)).go() == ONCE
+
+
+@pytest.mark.parametrize("points", [(a, b, c) for a in (8, 15, 24) for b in (3, 9, 12) for c in (2, 7)])
+def test_three_crashes_repeat_nothing(tmp_path, points):
+    assert World(tmp_path, points).go() == ONCE
+
+
+def test_the_test_can_see_a_repetition(tmp_path):
+    assert any(World(tmp_path, (p,), "checkpoint").go() != ONCE for p in range(1, 41))
+
+
+def test_finished_steps_are_read_and_not_done(journal, clock):
+    calls = []
+
+    @tool("none")
+    def read(n: int) -> int:
+        calls.append(n)
+        return n * 2
+
+    def code(ctx, given):
+        return [ctx.tool(read, {"n": i}) for i in range(3)] + [ctx.now()]
+
+    run = journal.create("x")
+    with pytest.raises(Crash):
+        engine(journal, fault=crash_at("before writing the end of the run")).work(run, code)
+    clock[0] += 11
+    assert engine(journal).work(run, code) == "done"
+    assert calls == [0, 1, 2] and json.loads(journal.get(run)["output"])[:3] == [0, 2, 4]
+
+
+def test_once_without_check_waits_for_a_person(journal, clock):
+    done = []
+
+    @tool("once")
+    def pay() -> str:
+        done.append(1)
+        return "paid"
+
+    def code(ctx, given):
+        return ctx.tool(pay, {})
+
+    after = "after doing it, before writing it"
+    for answer, times in (({"done": True, "result": "seen"}, 1), ({"done": False, "result": None}, 2)):
+        done.clear()
+        run = journal.create("x")
+        with pytest.raises(Crash):
+            engine(journal, fault=crash_at(after)).work(run, code)
+        clock[0] += 11
+        assert engine(journal).work(run, code) == "waiting" and len(done) == 1
+        assert engine(journal).work(run, code) == "waiting"
+        journal.answer(run, answer)
+        assert engine(journal).work(run, code) == "done" and len(done) == times
+
+
+def test_a_crash_after_saying_it_did_not_happen_asks_again(journal, clock):
+    done = []
+
+    @tool("once")
+    def pay() -> str:
+        done.append(1)
+        return "paid"
+
+    def code(ctx, given):
+        return ctx.tool(pay, {})
+
+    run = journal.create("x")
+    for point in ("before doing it", "after doing it, before writing it"):
+        with pytest.raises(Crash):
+            engine(journal, fault=crash_at(point)).work(run, code)
+        clock[0] += 11
+        assert engine(journal).work(run, code) == "waiting"
+        journal.answer(run, {"done": len(done) > 0, "result": "paid"})
+    assert engine(journal).work(run, code) == "done" and len(done) == 1
+
+
+def test_an_unexpected_error_in_once_looks_before_trying_again(journal):
+    paid = {}
+
+    def look(key):
+        return paid.get(key)
+
+    @tool("once", check=look)
+    def pay(key: str) -> str:
+        paid[key] = "paid"
+        raise TimeoutError("the answer was lost")
+
+    run = journal.create("x")
+    assert engine(journal).work(run, lambda ctx, _: ctx.tool(pay, {})) == "done"
+    assert len(paid) == 1 and journal.steps(run)[0]["tries"] == 1
+
+
+def test_safe_tools_are_tried_again(journal):
+    tries = []
+
+    @tool("none")
+    def flaky() -> str:
+        tries.append(1)
+        if len(tries) < 3:
+            raise ConnectionError("no")
+        return "ok"
+
+    run = journal.create("x")
+    assert engine(journal).work(run, lambda ctx, _: ctx.tool(flaky, {})) == "done" and len(tries) == 3
+
+
+def test_a_failure_is_also_remembered(journal, clock):
+    tries = []
+
+    @tool("once")
+    def pay() -> None:
+        tries.append(1)
+        raise ToolError("the card is not valid")
+
+    def code(ctx, given):
+        try:
+            ctx.tool(pay, {})
+        except StepFailed as e:
+            return str(e)
+
+    run = journal.create("x")
+    with pytest.raises(Crash):
+        engine(journal, fault=crash_at("after writing it")).work(run, code)
+    clock[0] += 11
+    engine(journal).work(run, code)
+    assert len(tries) == 1 and json.loads(journal.get(run)["output"]) == "the card is not valid"
+
+
+def test_the_key_is_the_same_in_every_try(journal, clock):
+    keys = []
+
+    @tool("keyed")
+    def send(key: str) -> None:
+        keys.append(key)
+
+    def code(ctx, given):
+        ctx.tool(send, {})
+        ctx.tool(send, {})
+
+    run = journal.create("x")
+    with pytest.raises(Crash):
+        engine(journal, fault=crash_at("after doing it, before writing it")).work(run, code)
+    clock[0] += 11
+    engine(journal).work(run, code)
+    assert keys == [f"{run}-1", f"{run}-1", f"{run}-2"]
+
+
+def test_changed_code_is_noticed(journal, clock):
+    @tool("none")
+    def read(n: int) -> int:
+        return n
+
+    run = journal.create("x")
+    with pytest.raises(Crash):
+        engine(journal, fault=crash_at("after writing it")).work(run, lambda ctx, _: ctx.tool(read, {"n": 1}))
+    clock[0] += 11
+    with pytest.raises(Diverged, match="step 1 was tool read"):
+        engine(journal).work(run, lambda ctx, _: ctx.tool(read, {"n": 2}))
+
+
+def test_only_one_worker_has_a_run(tmp_path):
+    path = tmp_path / "j.db"
+    first = Journal(path)
+    runs = [first.create("x") for _ in range(30)]
+    taken = []
+
+    def take():
+        journal = Journal(path)
+        taken.extend(r for r in runs if journal.take(r, 60))
+        journal.close()
+
+    threads = [threading.Thread(target=take) for _ in range(6)]
+    [t.start() for t in threads]
+    [t.join() for t in threads]
+    assert sorted(taken) == sorted(runs)
+    first.close()
+
+
+def test_a_worker_that_wakes_up_late_cannot_write(journal, clock):
+    def code(ctx, given):
+        ctx.now()
+        clock[0] += 100
+        assert journal.take(ctx.run, 10)
+        ctx.now()
+
+    run = journal.create("x")
+    with pytest.raises(LostLease):
+        engine(journal).work(run, code)
+    assert len(journal.steps(run)) == 1
+
+
+def test_a_slow_step_keeps_its_run(tmp_path):
+    journal = Journal(tmp_path / "j.db")
+    run = journal.create("x")
+
+    @tool("none")
+    def slow() -> None:
+        time.sleep(0.8)
+        assert journal.pending() == []
+
+    assert Engine(journal, lease=0.3, tries=1).work(run, lambda ctx, _: ctx.tool(slow, {})) == "done"
+    journal.close()
+
+
+@pytest.mark.parametrize("answer", [True, False])
+def test_approval(journal, answer):
+    done = []
+
+    @tool("once", approval=True)
+    def pay(amount: int) -> str:
+        done.append(amount)
+        return "paid"
+
+    def code(ctx, given):
+        try:
+            return ctx.tool(pay, {"amount": 5})
+        except StepFailed as e:
+            return str(e)
+
+    run = journal.create("x")
+    assert engine(journal).work(run, code) == "waiting" and not done
+    journal.answer(run, answer)
+    assert engine(journal).work(run, code) == "done" and done == ([5] if answer else [])
+
+
+def test_nobody_answers_what_was_not_asked(journal):
+    with pytest.raises(ValueError):
+        journal.answer(journal.create("x"), True)
+
+
+def test_creating_twice_with_the_same_id(journal):
+    assert journal.create("x", "a") == journal.create("x", "a") == "a"
+    with pytest.raises(ValueError):
+        journal.create("y", "a")
+
+
+def test_a_failed_run_says_why(journal):
+    def code(ctx, given):
+        raise RuntimeError("no idea")
+
+    run = journal.create("x")
+    assert engine(journal).work(run, code) == "failed" and "no idea" in journal.get(run)["output"]
+
+
+def test_tools_have_to_say_what_they_do():
+    with pytest.raises(ValueError):
+        tool("maybe")
+    with pytest.raises(ValueError):
+        tool("keyed")(lambda text: None)
+    with pytest.raises(ValueError):
+        tool("none", check=lambda key: None)
+
+
+def test_the_model_does_not_see_the_key():
+    @tool("keyed")
+    def send(to: str, times: int = 1, key: str = "") -> None:
+        """Sends
+        something."""
+
+    f = describe(send)["function"]
+    assert f["description"] == "Sends something." and f["parameters"]["required"] == ["to"]
+    assert f["parameters"]["properties"] == {"to": {"type": "string"}, "times": {"type": "integer"}}
+
+
+def test_mistakes_of_the_model_come_back_as_text(journal):
+    @tool("none")
+    def read(n: int) -> int:
+        return n
+
+    seen = []
+    calls = [("nope", "{}"), ("read", "{"), ("read", '{"m": 1}'), ("read", "[1]"), ("read", '{"n": 3}')]
+
+    def model(messages, tools):
+        seen.append(messages[-1]["content"])
+        if len(seen) > len(calls):
+            return {"role": "assistant", "content": "end"}
+        name, arguments = calls[len(seen) - 1]
+        return {"role": "assistant", "tool_calls": [{"id": "1", "function": {"name": name, "arguments": arguments}}]}
+
+    run = journal.create("task")
+    assert engine(journal).work(run, Agent(model, [read], "system")) == "done"
+    assert [s.startswith("error") for s in seen] == [False, True, True, True, True, False] and seen[-1] == "3"
+
+
+def test_cli(tmp_path, capsys):
+    path = tmp_path / "j.db"
+    journal = Journal(path)
+    run = journal.create("task")
+
+    def code(ctx, given):
+        return "yes!" if ctx.ask("Go on?") else "no"
+
+    Engine(journal).work(run, code)
+    assert cli([str(path)]) == 0 and "waiting" in capsys.readouterr().out
+    assert cli([str(path), run, "--did-not-happen"]) == 2
+    assert cli([str(path), run, "--answer", "yes"]) == 0 and "Go on?" in capsys.readouterr().out
+    assert Engine(journal).work_all(code) == {run: "done"}
+    assert cli([str(path), "nope"]) == 2 and cli([str(tmp_path / "no.db")]) == 2
+    journal.close()

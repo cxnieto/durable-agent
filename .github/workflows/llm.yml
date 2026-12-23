@@ -1,0 +1,27 @@
+name: llm
+
+# Kills an agent that uses a real model. It downloads the model, so it only starts by hand.
+on:
+  workflow_dispatch:
+    inputs:
+      model:
+        default: "qwen2.5:7b"
+
+jobs:
+  kill:
+    runs-on: ubuntu-latest
+    timeout-minutes: 330
+    env:
+      DURABLE_AGENT_LLM: ${{ inputs.model }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+      - run: pip install -e .
+      - run: curl -fsSL https://ollama.com/install.sh | sh
+      - run: |
+          ollama list || nohup ollama serve > /dev/null 2>&1 &
+          timeout 60 sh -c "until ollama list 2> /dev/null; do sleep 1; done"
+      - run: ollama pull "$DURABLE_AGENT_LLM"
+      - run: python evals/run_evals.py --llm

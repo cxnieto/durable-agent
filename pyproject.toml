@@ -1,0 +1,36 @@
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[project]
+name = "durable-agent"
+version = "0.1.0"
+description = "Agents that survive a crash at any point and do not repeat what they already did."
+readme = "README.md"
+license = "MIT"
+authors = [{ name = "Christian Xavier Nieto" }]
+requires-python = ">=3.11"
+dependencies = []
+keywords = ["llm", "agents", "durable-execution", "exactly-once", "fault-injection", "sqlite"]
+
+[project.optional-dependencies]
+dev = ["pytest>=8", "ruff>=0.6"]
+
+[project.scripts]
+durable-agent = "durable_agent.cli:main"
+
+[project.urls]
+Repository = "https://github.com/cxnieto/durable-agent"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/durable_agent"]
+
+[tool.ruff]
+line-length = 120
+target-version = "py311"
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "UP", "B"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
