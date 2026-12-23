@@ -10,15 +10,18 @@ This library makes agents that continue from where they were and do not repeat w
 from durable_agent import Agent, Engine, Journal, tool
 from durable_agent.llm import LLM
 
+
 @tool("none")
 def get_order(order_id: int) -> dict:
     """What was bought, how much it cost and who bought it."""
     return shop.order(order_id)
 
+
 @tool("once", check=lambda key, **_: bank.find(reference=key))
 def refund(order_id: int, amount: float, key: str) -> dict:
     """Gives the money back to the customer."""
     return bank.refund(order_id, amount, reference=key)
+
 
 agent = Agent(LLM(), [get_order, refund], "You solve support tickets.")
 journal = Journal("journal.db")
