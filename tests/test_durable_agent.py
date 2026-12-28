@@ -209,6 +209,46 @@ def test_changed_code_is_noticed(journal, clock):
         engine(journal).work(run, lambda ctx, _: ctx.tool(read, {"n": 2}))
 
 
+def test_a_run_ends_with_the_code_it_started_with(journal, clock):
+    @tool("none")
+    def read(n: int) -> int:
+        return n
+
+    def old(ctx, _):
+        return ctx.tool(read, {"n": 1}) + ctx.tool(read, {"n": 1})
+
+    def new(ctx, _):
+        return ctx.tool(read, {"n": 10})
+
+    halfway = journal.create("x")
+    with pytest.raises(Crash):
+        engine(journal, fault=crash_at("after writing it")).work(halfway, {"1": old})
+    clock[0] += 11
+    fresh = journal.create("y")
+    assert engine(journal).work_all({"1": old, "2": new}) == {halfway: "done", fresh: "done"}
+    assert (journal.get(halfway)["output"], journal.get(fresh)["output"]) == ("2", "10")
+    assert (journal.get(halfway)["version"], journal.get(fresh)["version"]) == ("1", "2")
+
+
+def test_a_worker_without_that_version_leaves_the_run_alone(journal, clock):
+    run = journal.create("x")
+    with pytest.raises(Crash):
+        engine(journal, fault=crash_at("before writing the end of the run")).work(run, {"1": lambda ctx, _: 1})
+    clock[0] += 11
+    assert engine(journal).work(run, {"2": lambda ctx, _: 2}) == "running"
+    assert journal.get(run)["starts"] == 1
+    assert engine(journal).work(run, {"1": lambda ctx, _: 1, "2": lambda ctx, _: 2}) == "done"
+
+
+def test_a_journal_from_before_versions_uses_the_oldest(journal, clock):
+    run = journal.create("x")
+    with pytest.raises(Crash):
+        engine(journal, fault=crash_at("before writing the end of the run")).work(run, lambda ctx, _: 0)
+    clock[0] += 11
+    assert engine(journal).work(run, {"1": lambda ctx, _: 1, "2": lambda ctx, _: 2}) == "done"
+    assert journal.get(run)["output"] == "1"
+
+
 def test_only_one_worker_has_a_run(tmp_path):
     path = tmp_path / "j.db"
     first = Journal(path)

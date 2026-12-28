@@ -73,6 +73,14 @@ The same happens without a crash: if a `once` tool raises an unexpected error, s
 
 **Approvals.** With `approval=True`, the run stops until a person says yes. It can take days, because nothing stays in memory.
 
+**New code, old runs.** Give the versions of your code from the oldest to the newest. New runs start with the last one, and the ones that were halfway finish with the code they started with:
+
+```python
+engine.work_all({"1": refund_agent, "2": refund_agent_that_asks_first})
+```
+
+When `durable-agent journal.db` shows no unfinished run with version 1, you can delete it. A worker that does not have the version of a run leaves it for one that does.
+
 ## Looking at a run
 
 ```text
@@ -97,7 +105,7 @@ When a run waits for a person, the same command answers it: `--answer yes`, `--h
 
 - "Exactly once" does not exist without help from the other side. `check` and `keyed` are only as good as the service behind them. If a request is still travelling when `check` asks, the answer is no and it can happen twice.
 - The code between steps has to do the same every time. For the time there is `ctx.now()`. Anything random goes inside a tool.
-- If you change the code while a run is halfway, that run can stop with `Diverged`.
+- If you change the code while a run is halfway and give it no version, that run can stop with `Diverged`.
 - If the model does not answer after three tries, the run ends as failed. It does not start again by itself.
 - A run whose worker dies ten times in a row without finishing a step ends as failed, so that one bad input can't repeat forever. Change it with `Engine(journal, deaths=...)`.
 - The tests kill processes, not the power supply. SQLite is set to wait until each write is on the disk, but that has not been tested here.

@@ -187,11 +187,25 @@ class Engine:
         self.journal, self.lease, self.tries, self.pause, self.fault = journal, lease, tries, pause, fault
         self.deaths = deaths
 
-    def work(self, run: str, code: Callable[[Context, Any], Any]) -> str:
-        """Moves a run forward until it ends or has to wait. Returns its status."""
+    def work(self, run: str, code: Callable[[Context, Any], Any] | dict[str, Callable[[Context, Any], Any]]) -> str:
+        """Moves a run forward until it ends or has to wait. Returns its status.
+
+        With several versions of the code, from the oldest to the newest, a new run gets the last one and keeps it:
+        the runs that were halfway when you changed the code finish with the code they started with.
+        """
+        if isinstance(code, dict):
+            row = self.journal.get(run)
+            version = row["version"] or (next(iter(code)) if row["starts"] else list(code)[-1])
+            if version not in code:  # a worker that still has that version will do it
+                return row["status"]
+            code = code[version]
+        else:
+            version = None
         owner = self.journal.take(run, self.lease)
         if owner is None:
             return self.journal.get(run)["status"]
+        if version is not None:
+            self.journal.pin(run, owner, version)
         if (died := self.journal.get(run)["deaths"]) >= self.deaths:
             self.journal.close_run(
                 run, owner, "failed", f"the worker died {died} times in a row without finishing a step"
@@ -211,7 +225,9 @@ class Engine:
                 self.journal.close_run(run, owner, "done", output)
         return self.journal.get(run)["status"]
 
-    def work_all(self, code: Callable[[Context, Any], Any]) -> dict[str, str]:
+    def work_all(
+        self, code: Callable[[Context, Any], Any] | dict[str, Callable[[Context, Any], Any]]
+    ) -> dict[str, str]:
         return {run: self.work(run, code) for run in self.journal.pending()}
 
     @contextmanager

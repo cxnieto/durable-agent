@@ -16,7 +16,10 @@ def cut(text: str, size: int = 70) -> str:
 
 def show(journal: Journal, run: str) -> None:
     r = journal.get(run)
-    print(f"{r['id']}  {r['status']}, started {r['starts']} time{'s' if r['starts'] != 1 else ''}")
+    print(
+        f"{r['id']}  {r['status']}, started {r['starts']} time{'s' if r['starts'] != 1 else ''}"
+        + (f", code {r['version']}" if r["version"] else "")
+    )
     print(f"  asked for  {cut(r['input'])}")
     for s in journal.steps(run):
         took = "" if s["finished"] is None else f"{(s['finished'] - s['started']) * 1000:.0f} ms"

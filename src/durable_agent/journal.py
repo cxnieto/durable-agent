@@ -14,7 +14,7 @@ SCHEMA = """
 CREATE TABLE IF NOT EXISTS runs (
     id TEXT PRIMARY KEY, input TEXT NOT NULL, status TEXT NOT NULL, output TEXT,
     owner TEXT, until REAL NOT NULL DEFAULT 0, starts INTEGER NOT NULL DEFAULT 0, created REAL, updated REAL,
-    deaths INTEGER NOT NULL DEFAULT 0
+    deaths INTEGER NOT NULL DEFAULT 0, version TEXT
 );
 CREATE TABLE IF NOT EXISTS steps (
     run TEXT, seq INTEGER, kind TEXT, name TEXT, input TEXT, status TEXT, output TEXT,
@@ -35,8 +35,10 @@ class Journal:
         self._db.execute("PRAGMA journal_mode = WAL")
         self._db.execute("PRAGMA synchronous = FULL")
         self._db.executescript(SCHEMA)
-        if "deaths" not in {c["name"] for c in self._db.execute("PRAGMA table_info(runs)")}:
-            self._db.execute("ALTER TABLE runs ADD COLUMN deaths INTEGER NOT NULL DEFAULT 0")
+        columns = {c["name"] for c in self._db.execute("PRAGMA table_info(runs)")}
+        for name, kind in (("deaths", "INTEGER NOT NULL DEFAULT 0"), ("version", "TEXT")):
+            if name not in columns:
+                self._db.execute(f"ALTER TABLE runs ADD COLUMN {name} {kind}")
         self._lock = threading.Lock()
 
     def _run(self, sql: str, **values) -> int:
@@ -94,6 +96,15 @@ class Journal:
             now=self.now(),
         )
         return owner if done else None
+
+    def pin(self, run: str, owner: str, version: str) -> None:
+        """The version of the code that a run starts with is the one it ends with."""
+        self._mine(
+            "UPDATE runs SET version = COALESCE(version, :version) WHERE id = :run AND owner = :owner",
+            run,
+            owner,
+            version=version,
+        )
 
     def renew(self, run: str, owner: str, seconds: float) -> None:
         self._mine("UPDATE runs SET until = :until WHERE id = :run AND owner = :owner", run, owner, until=seconds)
