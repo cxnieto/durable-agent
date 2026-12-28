@@ -13,7 +13,8 @@ from pathlib import Path
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS runs (
     id TEXT PRIMARY KEY, input TEXT NOT NULL, status TEXT NOT NULL, output TEXT,
-    owner TEXT, until REAL NOT NULL DEFAULT 0, starts INTEGER NOT NULL DEFAULT 0, created REAL, updated REAL
+    owner TEXT, until REAL NOT NULL DEFAULT 0, starts INTEGER NOT NULL DEFAULT 0, created REAL, updated REAL,
+    deaths INTEGER NOT NULL DEFAULT 0
 );
 CREATE TABLE IF NOT EXISTS steps (
     run TEXT, seq INTEGER, kind TEXT, name TEXT, input TEXT, status TEXT, output TEXT,
@@ -34,6 +35,8 @@ class Journal:
         self._db.execute("PRAGMA journal_mode = WAL")
         self._db.execute("PRAGMA synchronous = FULL")
         self._db.executescript(SCHEMA)
+        if "deaths" not in {c["name"] for c in self._db.execute("PRAGMA table_info(runs)")}:
+            self._db.execute("ALTER TABLE runs ADD COLUMN deaths INTEGER NOT NULL DEFAULT 0")
         self._lock = threading.Lock()
 
     def _run(self, sql: str, **values) -> int:
@@ -82,7 +85,8 @@ class Journal:
         """Makes this worker the owner, or returns None if the run has one that is alive or there is nothing to do."""
         owner = uuid.uuid4().hex
         done = self._run(
-            "UPDATE runs SET status = 'running', owner = :owner, until = :until, starts = starts + 1, updated = :now "
+            "UPDATE runs SET status = 'running', owner = :owner, until = :until, starts = starts + 1, updated = :now, "
+            "deaths = deaths + (status = 'running') "
             "WHERE id = :run AND (status = 'ready' OR (status = 'running' AND until < :now))",
             run=run,
             owner=owner,
@@ -137,6 +141,7 @@ class Journal:
             output=json.dumps(output),
             now=self.now(),
         )
+        self._run("UPDATE runs SET deaths = 0 WHERE id = :run AND deaths > 0", run=run)
 
     def answer(self, run: str, output: object) -> None:
         """A person answers the question that has the run waiting."""

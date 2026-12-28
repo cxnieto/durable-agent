@@ -95,6 +95,7 @@ When a run waits for a person, the same command answers it: `--answer yes`, `--h
 - The code between steps has to do the same every time. For the time there is `ctx.now()`. Anything random goes inside a tool.
 - If you change the code while a run is halfway, that run can stop with `Diverged`.
 - If the model does not answer after three tries, the run ends as failed. It does not start again by itself.
+- A run whose worker dies ten times in a row without finishing a step ends as failed, so that one bad input can't repeat forever. Change it with `Engine(journal, deaths=...)`.
 - The tests kill processes, not the power supply. SQLite is set to wait until each write is on the disk, but that has not been tested here.
 - For production there are complete systems such as [Temporal](https://temporal.io) and [DBOS](https://www.dbos.dev). This one shows the idea in about 400 lines.
 

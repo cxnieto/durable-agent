@@ -182,14 +182,21 @@ class Engine:
         tries: int = 3,
         pause: float = 0.5,
         fault: Callable[[str], None] = lambda point: None,
+        deaths: int = 10,
     ):
         self.journal, self.lease, self.tries, self.pause, self.fault = journal, lease, tries, pause, fault
+        self.deaths = deaths
 
     def work(self, run: str, code: Callable[[Context, Any], Any]) -> str:
         """Moves a run forward until it ends or has to wait. Returns its status."""
         owner = self.journal.take(run, self.lease)
         if owner is None:
             return self.journal.get(run)["status"]
+        if (died := self.journal.get(run)["deaths"]) >= self.deaths:
+            self.journal.close_run(
+                run, owner, "failed", f"the worker died {died} times in a row without finishing a step"
+            )
+            return "failed"
         with self._alive(run, owner):
             try:
                 output = code(Context(self, run, owner), json.loads(self.journal.get(run)["input"]))

@@ -1,4 +1,5 @@
 import json
+import sqlite3
 import sys
 import threading
 import time
@@ -9,6 +10,7 @@ import pytest
 from durable_agent import Agent, Diverged, Engine, Journal, LostLease, StepFailed, ToolError, tool
 from durable_agent.agent import describe
 from durable_agent.cli import main as cli
+from durable_agent.journal import SCHEMA
 
 sys.path.insert(0, str(Path(__file__).parent.parent / "evals"))
 from run_evals import ONCE, World  # noqa: E402
@@ -346,3 +348,52 @@ def test_cli(tmp_path, capsys):
     assert Engine(journal).work_all(code) == {run: "done"}
     assert cli([str(path), "nope"]) == 2 and cli([str(tmp_path / "no.db")]) == 2
     journal.close()
+
+
+def test_a_run_that_always_kills_its_worker_stops(journal, clock):
+    lived = []
+
+    @tool("none")
+    def poison() -> str:
+        lived.append(1)
+        raise Crash
+
+    run, e = journal.create(None), engine(journal, deaths=3)
+    for _ in range(3):
+        with pytest.raises(Crash):
+            e.work(run, lambda ctx, given: ctx.tool(poison, {}))
+        clock[0] += 11
+    assert e.work(run, lambda ctx, given: ctx.tool(poison, {})) == "failed" and len(lived) == 3
+    assert "died 3 times" in journal.get(run)["output"] and run not in journal.pending()
+
+
+def test_a_finished_step_forgives_the_deaths(journal, clock):
+    @tool("none")
+    def step(n: int) -> int:
+        return n
+
+    run, dies = journal.create(None), [True] * 6
+
+    def code(ctx, given):
+        for n in range(6):
+            ctx.tool(step, {"n": n})
+            if dies[n]:
+                dies[n] = False
+                raise Crash
+
+    for _ in range(6):
+        with pytest.raises(Crash):
+            engine(journal, deaths=3).work(run, code)
+        clock[0] += 11
+    assert engine(journal, deaths=3).work(run, code) == "done"
+
+
+def test_a_journal_from_before_is_updated(tmp_path):
+    old = sqlite3.connect(tmp_path / "old.db")
+    old.execute(SCHEMA.split(";")[0].replace(",\n    deaths INTEGER NOT NULL DEFAULT 0", ""))
+    old.execute("INSERT INTO runs (id, input, status) VALUES ('a', 'null', 'ready')")
+    old.commit()
+    old.close()
+    j = Journal(tmp_path / "old.db")
+    assert j.get("a")["deaths"] == 0
+    j.close()
