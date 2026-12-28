@@ -6,6 +6,8 @@ An agent refunds an order and the computer turns off before it writes down that 
 
 This library makes agents that continue from where they were and do not repeat what they already did. It has no dependencies: the state is in one SQLite file.
 
+![An agent pays a refund and dies before writing it down. The second time it asks the bank and does not pay again](docs/demo.gif)
+
 ```python
 from durable_agent import Agent, Engine, Journal, tool
 from durable_agent.llm import LLM
@@ -28,6 +30,8 @@ journal = Journal("journal.db")
 run = journal.create("Order 1042 arrived broken. Refund it.")
 print(Engine(journal).work(run, agent))
 ```
+
+The recording is [`examples/refund.py`](examples/refund.py), which needs no model or key: run it twice.
 
 If the process dies, any other process that calls `Engine(journal).work(run, agent)` continues the same run.
 
