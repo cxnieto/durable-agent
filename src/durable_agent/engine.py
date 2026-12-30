@@ -158,9 +158,13 @@ class Context:
 
     def _recover(self, seq: int, kind: str, name: str, given: str, key: str, check) -> Any:
         """It started and nobody knows if it ended. Ask whoever received it, and if that is not possible, a person."""
-        if check is None:
-            self._wait(seq, kind, name, given)
-        return check(key)
+        for attempt in range(self._engine.tries if check else 0):
+            try:
+                return check(key)
+            except Exception:
+                if attempt + 1 < self._engine.tries:
+                    time.sleep(self._engine.pause * 2**attempt)
+        self._wait(seq, kind, name, given)
 
     def _finish(self, seq: int, status: str, output: Any) -> Any:
         self._journal.end(self.run, self._owner, seq, status, output)

@@ -437,3 +437,29 @@ def test_a_journal_from_before_is_updated(tmp_path):
     j = Journal(tmp_path / "old.db")
     assert j.get("a")["deaths"] == 0
     j.close()
+
+
+@pytest.mark.parametrize(("failures", "status"), [(2, "done"), (3, "waiting")])
+def test_a_check_that_fails_does_not_close_the_run(journal, clock, failures, status):
+    paid, looks = {}, []
+
+    def look(key):
+        looks.append(key)
+        if len(looks) <= failures:
+            raise ConnectionError("the bank does not answer")
+        return paid.get(key)
+
+    @tool("once", check=look)
+    def pay(key: str) -> str:
+        paid[key] = "paid"
+        return "paid"
+
+    run = journal.create("x")
+    with pytest.raises(Crash):
+        engine(journal, fault=crash_at("after doing it, before writing it")).work(run, lambda c, _: c.tool(pay, {}))
+    clock[0] += 11
+    assert engine(journal).work(run, lambda c, _: c.tool(pay, {})) == status
+    if status == "waiting":
+        journal.answer(run, {"done": True, "result": "seen in the bank"})
+        assert engine(journal).work(run, lambda c, _: c.tool(pay, {})) == "done"
+    assert len(paid) == 1

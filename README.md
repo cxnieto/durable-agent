@@ -62,7 +62,7 @@ In these tests the model is a script that always asks for the same tools, so tha
 | --- | --- | --- |
 | `none` | It only reads | Call it again |
 | `keyed` | It sends a key, and the service ignores a repeated key | Call it again with the same key |
-| `once` with `check` | Repeating it would do it twice, but the service can say if it was done | Ask, and do it only if it was not |
+| `once` with `check` | Repeating it would do it twice, but the service can say if it was done | Ask, and do it only if it was not. If the service does not answer, wait for a person |
 | `once` | Repeating it would do it twice and there is no way to know | Stop and ask a person |
 
 The last row is why some runs asked a person. A system that never asks is hiding that it does not know.
